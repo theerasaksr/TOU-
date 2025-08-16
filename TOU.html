@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>สรุปข้อมูลการใช้ไฟฟ้า TOU</title>
+    <!-- Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Chart.js for interactive charts -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        /* Using Sarabun font from Google Fonts */
+        @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&display=swap');
+        body {
+            font-family: 'Sarabun', sans-serif;
+        }
+        .loader { border: 4px solid #f3f3f3; border-top: 4px solid #4f46e5; border-radius: 50%; width: 50px; height: 50px; animation: spin 1s linear infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="bg-gray-100 flex items-center justify-center min-h-screen p-4">
+
+    <div id="dashboard-container" class="w-full max-w-6xl bg-white rounded-2xl shadow-lg p-6 md:p-8">
+        <!-- Loading State -->
+        <div id="loading-state" class="flex flex-col items-center justify-center min-h-[80vh]">
+            <div class="loader"></div>
+            <p class="mt-4 text-gray-600">กำลังโหลดข้อมูล...</p>
+        </div>
+        
+        <!-- Error State -->
+        <div id="error-state" class="hidden flex-col items-center justify-center min-h-[80vh]">
+             <p class="text-red-500">เกิดข้อผิดพลาดในการโหลดข้อมูล กรุณาลองใหม่อีกครั้ง</p>
+        </div>
+
+        <!-- Content (hidden until data is loaded) -->
+        <div id="main-content" class="hidden">
+            <!-- Controls: Year Selector -->
+            <div class="flex justify-between items-center mb-4">
+                <h1 id="main-title" class="text-2xl md:text-3xl font-bold text-gray-800">สรุปปริมาณการใช้ไฟฟ้า TOU</h1>
+                <div>
+                    <label for="year-selector" class="text-sm font-medium text-gray-700 mr-2">เลือกปี:</label>
+                    <select id="year-selector" class="p-2 border border-gray-300 rounded-md shadow-sm"></select>
+                </div>
+            </div>
+
+            <!-- Chart 1: Usage -->
+            <div class="mb-6">
+                <p class="text-gray-500 mt-1">กราฟแสดงผลรวมการใช้พลังงานไฟฟ้าจากมิเตอร์ TOU1 และ TOU2</p>
+            </div>
+            <div class="relative h-[60vh]">
+                <canvas id="electricityChart"></canvas>
+            </div>
+
+            <!-- Divider -->
+            <hr class="my-8 md:my-12 border-gray-200">
+
+            <!-- Chart 2: Max Demand -->
+            <div class="mb-6">
+                <h2 class="text-2xl md:text-3xl font-bold text-gray-800">สรุปค่าความต้องการพลังงานไฟฟ้าสูงสุด (Max Demand)</h2>
+                <p class="text-gray-500 mt-1">กราฟแสดงค่า Max Demand ในช่วง On Peak และ Off Peak ของแต่ละเดือน</p>
+            </div>
+            <div class="relative h-[60vh]">
+                <canvas id="maxDemandChart"></canvas>
+            </div>
+
+            <!-- Divider -->
+            <hr class="my-8 md:my-12 border-gray-200">
+
+            <!-- Chart 3: Estimated Cost -->
+            <div class="mb-6">
+                <h2 class="text-2xl md:text-3xl font-bold text-gray-800">ค่าไฟฟ้าโดยประมาณ</h2>
+                <p class="text-gray-500 mt-1">คำนวณจากข้อมูลการใช้งานและอัตราค่าไฟฟ้าโดยประมาณ</p>
+            </div>
+            <div class="relative h-[60vh]">
+                <canvas id="costChart"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- Configuration ---
+        const GOOGLE_SHEET_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQ5TwKlpAX2PTKm97J7K7WF73syk0gnhvpwbhVS1iRmpckLvl8I0rB8hQoweqipaRaTaPP3M4HStGN1/pub?gid=0&single=true&output=csv';
+        const MONTH_LABELS = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+        
+        // --- อัตราค่าไฟฟ้าโดยประมาณ (แก้ไขค่าจริง) ---
+        const ELECTRICITY_RATES = {
+            demand: 132.93,       // บาทต่อ kW (On Peak)
+            onPeakEnergy: 5.10,  // บาทต่อ kWh
+            offPeakEnergy: 2.60, // บาทต่อ kWh
+            service: 312,      // บาทต่อเดือน
+            ft: 0.40,          // บาทต่อ kWh
+            vatMultiplier: 1.07 // 7% VAT
+        };
+
+        // --- Unified Color Scheme ---
+        const TOU1_ON_PEAK_COLOR = 'rgba(59, 130, 246, 0.8)';  // Blue
+        const TOU1_OFF_PEAK_COLOR = 'rgba(147, 197, 253, 0.8)'; // Light Blue
+        const TOU2_ON_PEAK_COLOR = 'rgba(107, 114, 128, 0.8)';  // Grey
+        const TOU2_OFF_PEAK_COLOR = 'rgba(209, 213, 219, 0.8)';// Light Grey
+
+        const MAX_DEMAND_ON_PEAK_COLOR = {
+            border: 'rgba(59, 130, 246, 1)', // Blue
+            lineFill: 'rgba(59, 130, 246, 0.1)'
+        };
+        const MAX_DEMAND_OFF_PEAK_COLOR = {
+            border: 'rgba(107, 114, 128, 1)', // Grey
+            lineFill: 'rgba(107, 114, 128, 0.1)'
+        };
+        const COST_COLOR = 'rgba(147, 197, 253, 0.8)'; // Green
+
+        // --- Global Variables ---
+        let usageChart = null;
+        let demandChart = null;
+        let costChart = null;
+        let allData = []; // Store all data from the sheet
+        const UIElements = {
+            loading: document.getElementById('loading-state'),
+            error: document.getElementById('error-state'),
+            mainContent: document.getElementById('main-content'),
+            yearSelector: document.getElementById('year-selector'),
+            mainTitle: document.getElementById('main-title'),
+            ctxUsage: document.getElementById('electricityChart').getContext('2d'),
+            ctxDemand: document.getElementById('maxDemandChart').getContext('2d'),
+            ctxCost: document.getElementById('costChart').getContext('2d')
+        };
+        
+        // --- Main Logic ---
+        document.addEventListener('DOMContentLoaded', initializeDashboard);
+
+        async function initializeDashboard() {
+            try {
+                const response = await fetch(GOOGLE_SHEET_URL);
+                if (!response.ok) throw new Error('Network response was not ok.');
+                
+                const csvText = await response.text();
+                allData = parseCsvData(csvText);
+                
+                const years = [...new Set(allData.map(row => row.year))].sort((a, b) => b - a);
+                if (years.length === 0) throw new Error("No data found in the sheet.");
+
+                years.forEach(year => UIElements.yearSelector.add(new Option(year, year)));
+                UIElements.yearSelector.addEventListener('change', (e) => updateChartsForYear(e.target.value));
+
+                updateChartsForYear(years[0]);
+
+                UIElements.loading.classList.add('hidden');
+                UIElements.mainContent.classList.remove('hidden');
+
+            } catch (error) {
+                console.error('Failed to initialize dashboard:', error);
+                UIElements.loading.classList.add('hidden');
+                UIElements.error.classList.remove('hidden');
+            }
+        }
+
+        function parseCsvData(csvText) {
+            const lines = csvText.trim().split(/\r?\n/);
+            const headers = lines[0].split(',').map(h => h.trim());
+            const dataRows = [];
+
+            const yearIdx = headers.indexOf('year');
+            const monthIdx = headers.indexOf('month');
+            const tou1OnPeakIdx = headers.indexOf('tou1_onPeak');
+            const tou1OffPeakIdx = headers.indexOf('tou1_offPeak');
+            const tou2OnPeakIdx = headers.indexOf('tou2_onPeak');
+            const tou2OffPeakIdx = headers.indexOf('tou2_offPeak');
+            const onPeakKWIdx = headers.indexOf('onPeakKW');
+            const offPeakKWIdx = headers.indexOf('offPeakKW');
+
+            for (let i = 1; i < lines.length; i++) {
+                const values = lines[i].split(',');
+                if (values.length < headers.length) continue;
+                dataRows.push({
+                    year: values[yearIdx].trim(),
+                    month: values[monthIdx].trim(),
+                    tou1_onPeak: parseFloat(values[tou1OnPeakIdx]) || 0,
+                    tou1_offPeak: parseFloat(values[tou1OffPeakIdx]) || 0,
+                    tou2_onPeak: parseFloat(values[tou2OnPeakIdx]) || 0,
+                    tou2_offPeak: parseFloat(values[tou2OffPeakIdx]) || 0,
+                    onPeakKW: parseFloat(values[onPeakKWIdx]) || 0,
+                    offPeakKW: parseFloat(values[offPeakKWIdx]) || 0,
+                });
+            }
+            return dataRows;
+        }
+        // --- Update Charts for Selected Year ---
+        function updateChartsForYear(year) {
+            const yearData = allData.filter(row => row.year === year);
+            const dataMap = new Map(yearData.map(d => [d.month, d]));
+            // Prepare chart data structure
+            const chartData = {
+                labels: MONTH_LABELS,
+                tou1_onPeak: [], tou1_offPeak: [],
+                tou2_onPeak: [], tou2_offPeak: [],
+                onPeakKW: [], offPeakKW: [],
+                estimatedCost: []
+            };
+            // Populate chart data
+            for (const month of MONTH_LABELS) {
+                const dataPoint = dataMap.get(month);
+                const totalOnPeakKwh = (dataPoint ? dataPoint.tou1_onPeak : 0) + (dataPoint ? dataPoint.tou2_onPeak : 0);
+                const totalOffPeakKwh = (dataPoint ? dataPoint.tou1_offPeak : 0) + (dataPoint ? dataPoint.tou2_offPeak : 0);
+                const onPeakKw = dataPoint ? dataPoint.onPeakKW : 0;
+                
+                chartData.tou1_onPeak.push(dataPoint ? dataPoint.tou1_onPeak : null);
+                chartData.tou1_offPeak.push(dataPoint ? dataPoint.tou1_offPeak : null);
+                chartData.tou2_onPeak.push(dataPoint ? dataPoint.tou2_onPeak : null);
+                chartData.tou2_offPeak.push(dataPoint ? dataPoint.tou2_offPeak : null);
+                chartData.onPeakKW.push(dataPoint ? dataPoint.onPeakKW : null);
+                chartData.offPeakKW.push(dataPoint ? dataPoint.offPeakKW : null);
+                
+                // Calculate cost if data exists for the month
+                if (dataPoint) {
+                    const demandCost = onPeakKw * ELECTRICITY_RATES.demand;
+                    const onPeakEnergyCost = totalOnPeakKwh * ELECTRICITY_RATES.onPeakEnergy;
+                    const offPeakEnergyCost = totalOffPeakKwh * ELECTRICITY_RATES.offPeakEnergy;
+                    const totalEnergyKwh = totalOnPeakKwh + totalOffPeakKwh;
+                    const ftCost = totalEnergyKwh * ELECTRICITY_RATES.ft;
+                    
+                    const baseCost = demandCost + onPeakEnergyCost + offPeakEnergyCost + ftCost + ELECTRICITY_RATES.service;
+                    const totalCost = baseCost * ELECTRICITY_RATES.vatMultiplier;
+                    chartData.estimatedCost.push(totalCost);
+                } else {
+                    chartData.estimatedCost.push(null);
+                }
+            }
+
+            UIElements.mainTitle.textContent = `สรุปข้อมูลการใช้ไฟฟ้า TOU ปี ${year}`;
+            
+            if (usageChart) usageChart.destroy();
+            if (demandChart) demandChart.destroy();
+            if (costChart) costChart.destroy();
+
+            renderCharts(chartData);
+        }
+        
+        function renderCharts(data) {
+            // --- Chart 1: Electricity Usage (kWh) by Meter ---
+            usageChart = new Chart(UIElements.ctxUsage, {
+                type: 'bar',
+                data: {
+                    labels: data.labels,
+                    datasets: [
+                        { label: 'TOU1 On Peak (kWh)', data: data.tou1_onPeak, backgroundColor: TOU1_ON_PEAK_COLOR, borderWidth: 1, borderRadius: 4 },
+                        { label: 'TOU1 Off Peak (kWh)', data: data.tou1_offPeak, backgroundColor: TOU1_OFF_PEAK_COLOR, borderWidth: 1, borderRadius: 4 },
+                        { label: 'TOU2 On Peak (kWh)', data: data.tou2_onPeak, backgroundColor: TOU2_ON_PEAK_COLOR, borderWidth: 1, borderRadius: 4 },
+                        { label: 'TOU2 Off Peak (kWh)', data: data.tou2_offPeak, backgroundColor: TOU2_OFF_PEAK_COLOR, borderWidth: 1, borderRadius: 4 }
+                    ]
+                },
+                options: {
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: {
+                        title: { display: true, text: 'ปริมาณการใช้ไฟฟ้า (หน่วย: kWh)', font: { size: 18, family: "'Sarabun', sans-serif" }, padding: { bottom: 20 } },
+                        tooltip: { mode: 'index', intersect: false, callbacks: { footer: (tooltipItems) => 'รวม: ' + tooltipItems.reduce((sum, item) => sum + item.parsed.y, 0).toLocaleString() + ' kWh' } },
+                        legend: { position: 'top', labels: { font: { size: 14, family: "'Sarabun', sans-serif" } } }
+                    },
+                    scales: {
+                        x: { stacked: true, title: { display: true, text: 'เดือน', font: { size: 16, weight: 'bold', family: "'Sarabun', sans-serif" } } },
+                        y: { stacked: true, beginAtZero: true, title: { display: true, text: 'ปริมาณการใช้ไฟฟ้า (kWh)', font: { size: 16, weight: 'bold', family: "'Sarabun', sans-serif" } }, ticks: { callback: (value) => value.toLocaleString() } }
+                    },
+                    interaction: { mode: 'index', intersect: false },
+                }
+            });
+
+            // --- Chart 2: Max Demand (kW) ---
+            demandChart = new Chart(UIElements.ctxDemand, {
+                type: 'line',
+                data: {
+                    labels: data.labels,
+                    datasets: [
+                        { label: 'On Peak (kW)', data: data.onPeakKW, borderColor: MAX_DEMAND_ON_PEAK_COLOR.border, backgroundColor: MAX_DEMAND_ON_PEAK_COLOR.lineFill, fill: true, tension: 0.3, pointRadius: 4, pointHoverRadius: 7 },
+                        { label: 'Off Peak (kW)', data: data.offPeakKW, borderColor: MAX_DEMAND_OFF_PEAK_COLOR.border, backgroundColor: MAX_DEMAND_OFF_PEAK_COLOR.lineFill, fill: true, tension: 0.3, pointRadius: 4, pointHoverRadius: 7 }
+                    ]
+                },
+                options: {
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: {
+                        title: { display: true, text: 'ค่าความต้องการพลังงานไฟฟ้าสูงสุด (หน่วย: kW)', font: { size: 18, family: "'Sarabun', sans-serif" }, padding: { bottom: 20 } },
+                        tooltip: { mode: 'index', intersect: false },
+                        legend: { position: 'top', labels: { font: { size: 14, family: "'Sarabun', sans-serif" } } }
+                    },
+                    scales: {
+                        x: { title: { display: true, text: 'เดือน', font: { size: 16, weight: 'bold', family: "'Sarabun', sans-serif" } } },
+                        y: { beginAtZero: true, title: { display: true, text: 'Max Demand (kW)', font: { size: 16, weight: 'bold', family: "'Sarabun', sans-serif" } }, ticks: { callback: (value) => value.toLocaleString() } }
+                    }
+                }
+            });
+
+            // --- Chart 3: Estimated Cost (Baht) ---
+            costChart = new Chart(UIElements.ctxCost, {
+                type: 'bar',
+                data: {
+                    labels: data.labels,
+                    datasets: [{
+                        label: 'ค่าไฟฟ้าโดยประมาณ (บาท)',
+                        data: data.estimatedCost,
+                        backgroundColor: COST_COLOR,
+                        borderWidth: 1,
+                        borderRadius: 4
+                    }]
+                },
+                options: {
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: {
+                        title: { display: true, text: 'ค่าไฟฟ้าโดยประมาณ (หน่วย: บาท)', font: { size: 18, family: "'Sarabun', sans-serif" }, padding: { bottom: 20 } },
+                        tooltip: { callbacks: { label: (context) => `ประมาณ: ${context.parsed.y.toLocaleString('th-TH', { style: 'currency', currency: 'THB' })}` } },
+                        legend: { display: false }
+                    },
+                    scales: {
+                        x: { title: { display: true, text: 'เดือน', font: { size: 16, weight: 'bold', family: "'Sarabun', sans-serif" } } },
+                        y: { beginAtZero: true, title: { display: true, text: 'ค่าไฟฟ้า (บาท)', font: { size: 16, weight: 'bold', family: "'Sarabun', sans-serif" } }, ticks: { callback: (value) => value.toLocaleString() } }
+                    }
+                }
+            });
+        }
+    </script>
+</body>
+</html>
